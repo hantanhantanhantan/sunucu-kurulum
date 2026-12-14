@@ -1,0 +1,152 @@
+#!/usr/bin/env node
+// Hantan site güncelleyici (sunucuda 2 dakikada bir çalışır).
+// GitHub'daki gizli depodan YALNIZ OKUMA yetkili anahtarla yeniliği çeker, derler,
+// sorunsuzsa siteyi tek hamlede yeni sürüme geçirir. Hata olursa eski sürüm yayında kalır.
+// Sitenin _headers dosyasındaki güvenlik başlıkları (Cloudflare biçimi) Caddy'ye çevrilir.
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+const CONF = process.env.HANTAN_SITELER || '/etc/hantan/siteler.conf';
+const ROOT = process.env.HANTAN_SITE_KOK || '/srv/siteler';
+const CADDY_DIR = process.env.HANTAN_CADDY_DIR || '/etc/caddy/siteler';
+const SSH_DIR = process.env.HANTAN_SSH_DIR || '/home/deploy/.ssh';
+const REMOTE = process.env.HANTAN_REMOTE || 'git@github.com:'; // testte yerel klasör verilir
+const RELOAD = process.env.HANTAN_CADDY_RELOAD !== '0';
+const KEEP = 5;
+
+const log = (m) => console.log(new Date().toISOString() + ' ' + m);
+const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10 * 60 * 1000, ...opts });
+
+export function readSites(file) {
+  return fs.readFileSync(file, 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')).map((l) => {
+    const [name, repo, build, out, domains] = l.split('|').map((x) => x.trim());
+    if (!/^[a-z0-9-]+$/.test(name) || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error('geçersiz satır: ' + l);
+    return { name, repo, build: build === '-' ? '' : build, out: out === '.' ? '' : out, domains: domains.split(',').map((d) => d.trim()).filter(Boolean) };
+  });
+}
+
+const q = (v) => '"' + String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+
+// Cloudflare _headers → Caddy header yönergeleri
+export function headersToCaddy(text) {
+  const rules = []; let cur = null;
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    if (!raw.trim() || raw.trim().startsWith('#')) continue;
+    if (!/^\s/.test(raw)) { cur = { path: raw.trim(), headers: [] }; rules.push(cur); continue; }
+    const m = raw.trim().match(/^([A-Za-z0-9-]+)\s*:\s*(.*)$/);
+    if (cur && m && !/^!/.test(m[1])) cur.headers.push([m[1], m[2]]);
+  }
+  const out = [];
+  rules.forEach((r, i) => {
+    if (!r.headers.length || !/^\/[A-Za-z0-9_.\-/*]*$/.test(r.path)) return;
+    const matcher = r.path === '/*' ? '' : '@h' + i + ' ';
+    if (matcher) out.push('@h' + i + ' path ' + r.path);
+    out.push('header ' + matcher + '{');
+    r.headers.forEach(([k, v]) => out.push('\t' + k + ' ' + q(v)));
+    out.push('}');
+  });
+  return out.join('\n') + '\n';
+}
+
+// Cloudflare _redirects → Caddy (yalnız basit tam eşleşmeler; diğerleri atlanır ve günlüğe yazılır)
+export function redirectsToCaddy(text) {
+  const out = []; const skipped = [];
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const l = raw.trim(); if (!l || l.startsWith('#')) continue;
+    const [from, to, code] = l.split(/\s+/);
+    if (/^\/[A-Za-z0-9_.\-/]*$/.test(from || '') && to && !/[*:]/.test(from) && /^(\/|https:\/\/)[^\s"]*$/.test(to) && (!code || /^30[1278]$/.test(code))) {
+      out.push('redir ' + from + ' ' + to + ' ' + (code || '301'));
+    } else skipped.push(l);
+  }
+  return { caddy: out.join('\n') + (out.length ? '\n' : ''), skipped };
+}
+
+export function siteBlock(site, current) {
+  return [
+    site.domains.join(', ') + ' {',
+    '\troot * ' + current,
+    '\tencode zstd gzip',
+    '\timport ' + path.join(current, '.caddy-basliklar'),
+    '\timport ' + path.join(current, '.caddy-yonlendirme'),
+    '\t@gizli path /.git/* /.env* /.dev.vars* /node_modules/* /.caddy-* /_headers /_redirects',
+    '\theader -Server',
+    '\trespond @gizli 404',
+    '\ttry_files {path} {path}.html {path}/index.html',
+    '\tfile_server',
+    '\thandle_errors {',
+    '\t\trewrite * /404.html',
+    '\t\tfile_server',
+    '\t}',
+    '\tlog {',
+    '\t\toutput file /var/log/caddy/' + site.name + '.log {',
+    '\t\t\troll_size 20MiB',
+    '\t\t\troll_keep 5',
+    '\t\t}',
+    '\t}',
+    '}',
+    ''
+  ].join('\n');
+}
+
+export function updateSite(site) {
+  const base = path.join(ROOT, site.name);
+  const src = path.join(base, 'kaynak');
+  const releases = path.join(base, 'surumler');
+  const current = path.join(base, 'current');
+  fs.mkdirSync(releases, { recursive: true });
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  if (REMOTE.startsWith('git@')) env.GIT_SSH_COMMAND = 'ssh -i ' + path.join(SSH_DIR, 'deploy_' + site.name) + ' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes';
+  const url = REMOTE.startsWith('git@') ? REMOTE + site.repo + '.git' : path.join(REMOTE, site.repo);
+  if (!fs.existsSync(path.join(src, '.git'))) run('git', ['clone', '--depth', '1', '--branch', 'main', url, src], { env });
+  else run('git', ['fetch', '--depth', '1', 'origin', 'main'], { cwd: src, env });
+  const head = run('git', ['rev-parse', 'origin/main'], { cwd: src }).trim();
+  const live = fs.existsSync(current) ? path.basename(fs.realpathSync(current)) : '';
+  if (live === head) return { site: site.name, changed: false, commit: head.slice(0, 7) };
+  run('git', ['reset', '-q', '--hard', head], { cwd: src });
+  const work = path.join(releases, '.hazirlik-' + head);
+  fs.rmSync(work, { recursive: true, force: true });
+  fs.cpSync(src, work, { recursive: true, filter: (p) => path.basename(p) !== '.git' });
+  if (site.build) { const [cmd, ...args] = site.build.split(/\s+/); run(cmd, args, { cwd: work }); }
+  const outDir = site.out ? path.join(work, site.out) : work;
+  if (!fs.existsSync(path.join(outDir, 'index.html'))) throw new Error('derleme çıktısında index.html yok');
+  const release = path.join(releases, head);
+  fs.rmSync(release, { recursive: true, force: true });
+  fs.renameSync(outDir, release);
+  fs.rmSync(work, { recursive: true, force: true });
+  const headersFile = path.join(release, '_headers');
+  fs.writeFileSync(path.join(release, '.caddy-basliklar'), headersToCaddy(fs.existsSync(headersFile) ? fs.readFileSync(headersFile, 'utf8') : ''));
+  const redirectsFile = path.join(release, '_redirects');
+  const red = redirectsToCaddy(fs.existsSync(redirectsFile) ? fs.readFileSync(redirectsFile, 'utf8') : '');
+  fs.writeFileSync(path.join(release, '.caddy-yonlendirme'), red.caddy || '# yok\n');
+  if (red.skipped.length) log(site.name + ': çevrilemeyen yönlendirmeler: ' + red.skipped.join(' | '));
+  // Yeni sürüme geç (önce geçici bağlantı, sonra tek hamlede yer değiştir)
+  const tmpLink = current + '.yeni';
+  fs.rmSync(tmpLink, { force: true }); fs.symlinkSync(release, tmpLink); fs.renameSync(tmpLink, current);
+  fs.mkdirSync(CADDY_DIR, { recursive: true });
+  const conf = path.join(CADDY_DIR, site.name + '.caddy');
+  const prevConf = fs.existsSync(conf) ? fs.readFileSync(conf, 'utf8') : null;
+  fs.writeFileSync(conf, siteBlock(site, current));
+  if (RELOAD) {
+    try { run('caddy', ['validate', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile']); run('sudo', ['-n', '/usr/bin/systemctl', 'reload', 'caddy']); }
+    catch (e) {
+      // Yapılandırma bozuksa eski sürüme dön
+      if (live) { fs.symlinkSync(path.join(releases, live), tmpLink); fs.renameSync(tmpLink, current); }
+      if (prevConf !== null) fs.writeFileSync(conf, prevConf);
+      throw new Error('caddy doğrulaması başarısız, eski sürüm yayında: ' + String(e.stderr || e.message).slice(0, 300));
+    }
+  }
+  // Eski sürümleri temizle (son 5 kalır)
+  const all = fs.readdirSync(releases).filter((d) => !d.startsWith('.')).map((d) => ({ d, t: fs.statSync(path.join(releases, d)).mtimeMs })).sort((a, b) => b.t - a.t);
+  all.slice(KEEP).forEach(({ d }) => { if (d !== head) fs.rmSync(path.join(releases, d), { recursive: true, force: true }); });
+  return { site: site.name, changed: true, commit: head.slice(0, 7) };
+}
+
+if (import.meta.url === 'file://' + process.argv[1]) {
+  let failed = 0;
+  for (const site of readSites(CONF)) {
+    try { const r = updateSite(site); if (r.changed) log(site.name + ': yeni sürüm yayında ' + r.commit); }
+    catch (e) { failed++; log(site.name + ': HATA ' + String(e.message).slice(0, 500)); }
+  }
+  process.exit(failed ? 1 : 0);
+}
