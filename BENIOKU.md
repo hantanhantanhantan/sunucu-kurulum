@@ -25,3 +25,9 @@ journalctl -u hantan-guncelle -n 20 --no-pager
 ## Siteler
 `siteler.conf`: ad | depo | derleme komutu | yayın klasörü | alan adları.
 Alan adı eklemeden önce DNS kaydı sunucunun IP'sine yönlendirilmelidir (HTTPS sertifikası için).
+
+## Merkez'den doğrudan yayın (14.12.2026'dan beri)
+- Yayın: Merkez → "Yayınla" → build → `dist` tar.gz olarak SSH ile `deploy@sunucu` → `hantan-al <site>` → anında yayında.
+- `yayin-anahtarlari/<site>.pub`: Merkez bilgisayarının GENEL anahtarı. Sunucuda `restrict,command="hantan-al <site>"` ile kilitli:
+  kabuk açamaz, port yönlendiremez, yalnız o sitenin klasörüne paket yükleyebilir.
+- GitHub yalnız yedek; sunucunun GitHub'dan otomatik çekmesi KAPALI (`sudo hantan githubdan` ile elle çekilebilir — canlıyı GitHub sürümüyle değiştirir).

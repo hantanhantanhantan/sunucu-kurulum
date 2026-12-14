@@ -80,6 +80,8 @@ C
 
 adim "7/9 Yayın kullanıcısı ve klasörler"
 id deploy >/dev/null 2>&1 || useradd --system --create-home --home-dir /home/deploy --shell /usr/sbin/nologin deploy
+# Merkez'den doğrudan yükleme için SSH kabuğu gerekir; anahtarlar 'restrict' + sabit komutla kilitli (aşağıda)
+usermod -s /bin/bash deploy
 install -d -m 755 -o deploy -g deploy /srv/siteler
 install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
 chown -R deploy:deploy /etc/caddy/siteler
@@ -134,7 +136,37 @@ WantedBy=timers.target
 C
 systemctl daemon-reload
 systemctl enable --now caddy
-systemctl enable --now hantan-guncelle.timer
+# Yayın artık Merkez'den doğrudan (sudo hantan durum ile izlenir). GitHub yalnız yedek: otomatik çekme KAPALI,
+# yoksa GitHub'daki eski sürüm canlıdaki yeni sürümün üstüne yazılırdı.
+systemctl disable --now hantan-guncelle.timer 2>/dev/null || true
+
+# Merkez yükleme alıcısı: arşivi açar, bağlantıları siler, yayına alır (yalnız deploy kullanıcısı, yalnız site klasörü)
+cat > /usr/local/bin/hantan-al <<'C'
+#!/bin/bash
+set -euo pipefail
+site="${1:?site adi}"; [[ "$site" =~ ^[a-z0-9-]+$ ]] || { echo "gecersiz site"; exit 2; }
+kok="/srv/siteler/$site/surumler"; mkdir -p "$kok"
+is=$(mktemp -d "$kok/.yukleme-XXXXXX"); trap 'rm -rf "$is"' EXIT
+head -c 314572800 | tar -xzf - -C "$is" --no-same-owner --no-same-permissions
+find "$is" -type l -delete
+chmod -R u+rwX,go+rX,go-w "$is"
+set +e
+HANTAN_CADDY_RELOAD=1 /usr/bin/node /opt/hantan/guncelle.mjs --yerel "$site" "$is" 2>&1 | tee >(logger -t hantan-al)
+rc=${PIPESTATUS[0]}
+exit "$rc"
+C
+chmod 755 /usr/local/bin/hantan-al
+# Merkez bilgisayarının GENEL anahtarları (depoda: yayin-anahtarlari/<site>.pub). Yalnız hantan-al çalıştırabilir.
+: > /home/deploy/.ssh/authorized_keys
+for pub in "$KAYNAK"/yayin-anahtarlari/*.pub; do
+  [ -f "$pub" ] || continue
+  site="$(basename "$pub" .pub)"
+  grep -qE "^\s*$site\s*\|" /etc/hantan/siteler.conf || continue
+  while read -r k; do
+    case "$k" in ssh-ed25519\ *) echo "restrict,command=\"/usr/local/bin/hantan-al $site\" $k" >> /home/deploy/.ssh/authorized_keys ;; esac
+  done < "$pub"
+done
+chown deploy:deploy /home/deploy/.ssh/authorized_keys; chmod 600 /home/deploy/.ssh/authorized_keys
 echo "$KAYNAK" > /etc/hantan/kaynak
 
 # Konsolda özel işaret yazmak zor olduğu için yalnız harfli yardımcı komut: sudo hantan durum|calistir|guncelle
@@ -143,14 +175,14 @@ cat > /usr/local/bin/hantan <<'C'
 [ "$(id -u)" -eq 0 ] || { echo "sudo hantan ... seklinde calistirin"; exit 1; }
 K="$(cat /etc/hantan/kaynak 2>/dev/null || echo /opt/k)"
 case "${1:-durum}" in
-  durum)    systemctl is-active caddy hantan-guncelle.timer; journalctl -u hantan-guncelle -n 25 --no-pager ;;
-  calistir|calıstır|baslat) systemctl start hantan-guncelle.service; journalctl -u hantan-guncelle -n 15 --no-pager ;;
+  durum)    systemctl is-active caddy; journalctl -t hantan-al -u hantan-guncelle -n 25 --no-pager; ls -1t /srv/siteler/*/surumler | head -12 ;;
+  githubdan) echo "DIKKAT: canlidaki surum GitHub'daki surumle degisir"; systemctl start hantan-guncelle.service; journalctl -u hantan-guncelle -n 15 --no-pager ;;
   guncelle) git -C "$K" pull --ff-only && bash "$K/kur.sh" ;;
-  *)        echo "kullanim: sudo hantan durum | baslat | guncelle" ;;
+  *)        echo "kullanim: sudo hantan durum | guncelle | githubdan" ;;
 esac
 C
 chmod 755 /usr/local/bin/hantan
 systemctl reload caddy || true
 
 echo
-echo "KURULUM TAMAM. Durum için: sudo hantan durum   |   Elle çalıştırmak için: sudo hantan calistir"
+echo "KURULUM TAMAM. Yayin Merkez'den dogrudan. Durum: sudo hantan durum"

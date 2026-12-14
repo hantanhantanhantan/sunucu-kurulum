@@ -121,10 +121,19 @@ export function updateSite(site) {
   if (site.build) { const [cmd, ...args] = site.build.split(/\s+/); run(cmd, args, { cwd: work }); }
   const outDir = site.out ? path.join(work, site.out) : work;
   if (!fs.existsSync(path.join(outDir, 'index.html'))) throw new Error('derleme çıktısında index.html yok');
+  publishRelease(site, base, outDir, head, live);
+  fs.rmSync(work, { recursive: true, force: true });
+  return { site: site.name, changed: true, commit: head.slice(0, 7) };
+}
+
+// Hazır (derlenmiş) bir klasörü sürüm olarak yayına alır: başlık/yönlendirme dosyaları, tek hamlede geçiş,
+// Caddy ayarı + yeniden yükleme (hata olursa eski sürüme döner), eski sürüm temizliği.
+export function publishRelease(site, base, readyDir, head, live) {
+  const releases = path.join(base, 'surumler');
+  const current = path.join(base, 'current');
   const release = path.join(releases, head);
   fs.rmSync(release, { recursive: true, force: true });
-  fs.renameSync(outDir, release);
-  fs.rmSync(work, { recursive: true, force: true });
+  fs.renameSync(readyDir, release);
   const headersFile = path.join(release, '_headers');
   fs.writeFileSync(path.join(release, '.caddy-basliklar'), headersToCaddy(fs.existsSync(headersFile) ? fs.readFileSync(headersFile, 'utf8') : ''));
   const redirectsFile = path.join(release, '_redirects');
@@ -152,10 +161,27 @@ export function updateSite(site) {
   // Eski sürümleri temizle (son 5 kalır)
   const all = fs.readdirSync(releases).filter((d) => !d.startsWith('.')).map((d) => ({ d, t: fs.statSync(path.join(releases, d)).mtimeMs })).sort((a, b) => b.t - a.t);
   all.slice(KEEP).forEach(({ d }) => { if (d !== head) fs.rmSync(path.join(releases, d), { recursive: true, force: true }); });
-  return { site: site.name, changed: true, commit: head.slice(0, 7) };
 }
 
-if (import.meta.url === 'file://' + process.argv[1]) {
+// Merkez'den doğrudan yükleme: hantan-al betiği arşivi açar, bu fonksiyon yayına alır (GitHub'a gerek yok).
+export function publishLocal(site, dir) {
+  const base = path.join(ROOT, site.name);
+  const releases = path.join(base, 'surumler');
+  const current = path.join(base, 'current');
+  fs.mkdirSync(releases, { recursive: true });
+  if (!fs.existsSync(path.join(dir, 'index.html'))) throw new Error('yüklenen pakette index.html yok');
+  const live = fs.existsSync(current) ? path.basename(fs.realpathSync(current)) : '';
+  const id = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + '-yerel';
+  publishRelease(site, base, dir, id, live);
+  return id;
+}
+
+if (import.meta.url === 'file://' + process.argv[1] && process.argv[2] === '--yerel') {
+  const site = readSites(CONF).find((x) => x.name === process.argv[3]);
+  if (!site) { log('bilinmeyen site: ' + process.argv[3]); process.exit(2); }
+  try { const id = publishLocal(site, process.argv[4]); log(site.name + ': yerelden yüklenen sürüm yayında ' + id); console.log('YAYINDA https://' + site.domains[0]); process.exit(0); }
+  catch (e) { log(site.name + ': HATA ' + String(e.message).slice(0, 500)); process.exit(1); }
+} else if (import.meta.url === 'file://' + process.argv[1]) {
   let failed = 0;
   for (const site of readSites(CONF)) {
     try { const r = updateSite(site); if (r.changed) log(site.name + ': yeni sürüm yayında ' + r.commit); }
