@@ -57,19 +57,31 @@ export function redirectsToCaddy(text) {
     const [from, to, code] = l.split(/\s+/);
     if (/^\/[A-Za-z0-9_.\-/]*$/.test(from || '') && to && !/[*:]/.test(from) && /^(\/|https:\/\/)[^\s"]*$/.test(to) && (!code || /^30[1278]$/.test(code))) {
       out.push('redir ' + from + ' ' + to + ' ' + (code || '301'));
+    } else if (code === '200' && /^\/[A-Za-z0-9_.\-/]*$/.test(from || '') && /^\/[A-Za-z0-9_.\-/]*$/.test(to || '')) {
+      out.push('rewrite ' + from + ' ' + to); // site içi yeniden yazma (adres değişmez)
     } else skipped.push(l);
   }
   return { caddy: out.join('\n') + (out.length ? '\n' : ''), skipped };
 }
 
 export function siteBlock(site, current) {
-  return [
-    site.domains.join(', ') + ' {',
+  // "eski.alan>yeni.alan" biçimindeki girişler yalnız kalıcı yönlendirme bloğu üretir (ör. ogrencikart.net → www).
+  const redirects = site.domains.filter((d) => d.includes('>')).map((d) => d.split('>').map((x) => x.trim()));
+  const hosts = site.domains.filter((d) => !d.includes('>'));
+  const redirBlocks = redirects.map(([from, to]) => from + ' {\n\theader -Server\n\tredir https://' + to + '{uri} 301\n}\n').join('');
+  return redirBlocks + [
+    hosts.join(', ') + ' {',
     '\troot * ' + current,
     '\tencode zstd gzip',
     '\timport ' + path.join(current, '.caddy-basliklar'),
     '\timport ' + path.join(current, '.caddy-yonlendirme'),
-    '\t@gizli path /.git/* /.env* /.dev.vars* /node_modules/* /.caddy-* /_headers /_redirects',
+    '\timport ' + path.join(current, '.caddy-ozel'),
+    '\t@gizli path /.git/* /.env* /.dev.vars* /node_modules/* /.caddy-* /_headers /_redirects /_sunucu.caddy',
+    '\t@nokta {',
+    '\t\tpath_regexp ^/\\.',
+    '\t\tnot path /.well-known/*',
+    '\t}',
+    '\trespond @nokta 404',
     '\theader -Server',
     '\trespond @gizli 404',
     '\ttry_files {path} {path}.html {path}/index.html',
@@ -139,6 +151,9 @@ export function publishRelease(site, base, readyDir, head, live) {
   const redirectsFile = path.join(release, '_redirects');
   const red = redirectsToCaddy(fs.existsSync(redirectsFile) ? fs.readFileSync(redirectsFile, 'utf8') : '');
   fs.writeFileSync(path.join(release, '.caddy-yonlendirme'), red.caddy || '# yok\n');
+  // Siteye özel sunucu kuralları (ör. Portal'ın eski Cloudflare worker kuralları, anket API yönlendirmesi)
+  const ozel = path.join(release, '_sunucu.caddy');
+  fs.writeFileSync(path.join(release, '.caddy-ozel'), fs.existsSync(ozel) ? fs.readFileSync(ozel, 'utf8') : '# yok\n');
   if (red.skipped.length) log(site.name + ': çevrilemeyen yönlendirmeler: ' + red.skipped.join(' | '));
   // Yeni sürüme geç (önce geçici bağlantı, sonra tek hamlede yer değiştir)
   const tmpLink = current + '.yeni';

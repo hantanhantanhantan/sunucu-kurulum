@@ -161,12 +161,45 @@ chmod 755 /usr/local/bin/hantan-al
 for pub in "$KAYNAK"/yayin-anahtarlari/*.pub; do
   [ -f "$pub" ] || continue
   site="$(basename "$pub" .pub)"
-  grep -qE "^\s*$site\s*\|" /etc/hantan/siteler.conf || continue
+  if [ "$site" = "anket-yonetim" ]; then komut="/usr/local/bin/anket-yonetim"
+  else grep -qE "^\s*$site\s*\|" /etc/hantan/siteler.conf || continue; komut="/usr/local/bin/hantan-al $site"; fi
   while read -r k; do
-    case "$k" in ssh-ed25519\ *) echo "restrict,command=\"/usr/local/bin/hantan-al $site\" $k" >> /home/deploy/.ssh/authorized_keys ;; esac
+    case "$k" in ssh-ed25519\ *) echo "restrict,command=\"$komut\" $k" >> /home/deploy/.ssh/authorized_keys ;; esac
   done < "$pub"
 done
 chown deploy:deploy /home/deploy/.ssh/authorized_keys; chmod 600 /home/deploy/.ssh/authorized_keys
+
+# ÖğrenciKart anket servisi (Cloudflare anket worker'ının Türkiye karşılığı). Veri yalnız bu sunucuda.
+id anket >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin anket
+install -d -m 700 -o anket -g anket /var/lib/hantan-anket
+install -m 644 "$KAYNAK/anket/anket-servis.mjs" /opt/hantan/anket-servis.mjs
+cat > /etc/systemd/system/hantan-anket.service <<'C'
+[Unit]
+Description=OgrenciKart anket servisi (yalniz 127.0.0.1)
+After=network.target
+[Service]
+User=anket
+Group=anket
+ExecStart=/usr/bin/node /opt/hantan/anket-servis.mjs
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/hantan-anket
+[Install]
+WantedBy=multi-user.target
+C
+systemctl daemon-reload
+systemctl enable hantan-anket.service >/dev/null 2>&1
+systemctl restart hantan-anket.service
+# Anket paneli sonuçları yalnız bu betikle (kilitli SSH anahtarı) okur; yönetim portu internete kapalı.
+cat > /usr/local/bin/anket-yonetim <<'C'
+#!/bin/bash
+head -c 2097152 | curl -s --max-time 60 -X POST -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:8602/yonetim
+C
+chmod 755 /usr/local/bin/anket-yonetim
 echo "$KAYNAK" > /etc/hantan/kaynak
 
 # Konsolda özel işaret yazmak zor olduğu için yalnız harfli yardımcı komut: sudo hantan durum|calistir|guncelle
