@@ -128,11 +128,13 @@ export function updateSite(site) {
   const prevConf = fs.existsSync(conf) ? fs.readFileSync(conf, 'utf8') : null;
   fs.writeFileSync(conf, siteBlock(site, current));
   if (RELOAD) {
-    try { run('caddy', ['validate', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile']); run('sudo', ['-n', '/usr/bin/systemctl', 'reload', 'caddy']); }
+    // Yalnız sözdizimi denetimi (adapt): deploy kullanıcısı Caddy'nin log dosyalarını açamaz; asıl doğrulamayı
+    // root olarak çalışan 'systemctl reload caddy' yapar — başarısız olursa Caddy eski ayarla devam eder.
+    try { run('caddy', ['adapt', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile']); run('sudo', ['-n', '/usr/bin/systemctl', 'reload', 'caddy']); }
     catch (e) {
       // Yapılandırma bozuksa eski sürüme dön
       if (live) { fs.symlinkSync(path.join(releases, live), tmpLink); fs.renameSync(tmpLink, current); }
-      if (prevConf !== null) fs.writeFileSync(conf, prevConf);
+      if (prevConf !== null) fs.writeFileSync(conf, prevConf); else fs.rmSync(conf, { force: true });
       throw new Error('caddy doğrulaması başarısız, eski sürüm yayında: ' + String(e.stderr || e.message).slice(0, 300));
     }
   }

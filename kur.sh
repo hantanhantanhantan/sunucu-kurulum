@@ -134,9 +134,23 @@ WantedBy=timers.target
 C
 systemctl daemon-reload
 systemctl enable --now caddy
-systemctl enable hantan-guncelle.timer
+systemctl enable --now hantan-guncelle.timer
+echo "$KAYNAK" > /etc/hantan/kaynak
+
+# Konsolda özel işaret yazmak zor olduğu için yalnız harfli yardımcı komut: sudo hantan durum|calistir|guncelle
+cat > /usr/local/bin/hantan <<'C'
+#!/usr/bin/env bash
+[ "$(id -u)" -eq 0 ] || { echo "sudo hantan ... seklinde calistirin"; exit 1; }
+K="$(cat /etc/hantan/kaynak 2>/dev/null || echo /opt/k)"
+case "${1:-durum}" in
+  durum)    systemctl is-active caddy hantan-guncelle.timer; journalctl -u hantan-guncelle -n 25 --no-pager ;;
+  calistir) systemctl start hantan-guncelle.service; journalctl -u hantan-guncelle -n 15 --no-pager ;;
+  guncelle) git -C "$K" pull --ff-only && bash "$K/kur.sh" ;;
+  *)        echo "kullanim: sudo hantan durum | calistir | guncelle" ;;
+esac
+C
+chmod 755 /usr/local/bin/hantan
+systemctl reload caddy || true
 
 echo
-echo "KURULUM TAMAM. Sıradaki adım: yukarıdaki GENEL anahtar(lar) GitHub'a eklenince:"
-echo "   systemctl start hantan-guncelle.timer && systemctl start hantan-guncelle.service"
-echo "   journalctl -u hantan-guncelle -n 20 --no-pager"
+echo "KURULUM TAMAM. Durum için: sudo hantan durum   |   Elle çalıştırmak için: sudo hantan calistir"
