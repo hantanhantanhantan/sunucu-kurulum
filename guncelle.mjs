@@ -102,7 +102,18 @@ export function updateSite(site) {
   else run('git', ['fetch', '--depth', '1', 'origin', 'main'], { cwd: src, env });
   const head = run('git', ['rev-parse', 'origin/main'], { cwd: src }).trim();
   const live = fs.existsSync(current) ? path.basename(fs.realpathSync(current)) : '';
-  if (live === head) return { site: site.name, changed: false, commit: head.slice(0, 7) };
+  if (live === head) {
+    // Kod aynı ama alan adları (siteler.conf) değişmiş olabilir: Caddy ayarını eşitle
+    const conf0 = path.join(CADDY_DIR, site.name + '.caddy');
+    const want = siteBlock(site, current);
+    if (RELOAD && (!fs.existsSync(conf0) || fs.readFileSync(conf0, 'utf8') !== want)) {
+      const prev0 = fs.existsSync(conf0) ? fs.readFileSync(conf0, 'utf8') : null;
+      fs.writeFileSync(conf0, want);
+      try { run('caddy', ['adapt', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile']); run('sudo', ['-n', '/usr/bin/systemctl', 'reload', 'caddy']); log(site.name + ': alan adları güncellendi: ' + site.domains.join(', ')); }
+      catch (e) { if (prev0 !== null) fs.writeFileSync(conf0, prev0); throw new Error('alan adı güncellemesi başarısız: ' + String(e.stderr || e.message).slice(0, 300)); }
+    }
+    return { site: site.name, changed: false, commit: head.slice(0, 7) };
+  }
   run('git', ['reset', '-q', '--hard', head], { cwd: src });
   const work = path.join(releases, '.hazirlik-' + head);
   fs.rmSync(work, { recursive: true, force: true });
