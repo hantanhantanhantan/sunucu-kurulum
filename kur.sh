@@ -158,15 +158,33 @@ C
 chmod 755 /usr/local/bin/hantan-al
 # Merkez bilgisayarının GENEL anahtarları (depoda: yayin-anahtarlari/<site>.pub). Yalnız hantan-al çalıştırabilir.
 : > /home/deploy/.ssh/authorized_keys
+# Aynı bilgisayar anahtarı birden çok siteye yayın yapabilir: anahtar başına İZİNLİ site listesi kapıda denetlenir
+# (istemci "hantan-al <site>" ister; listede olmayan site reddedilir).
+declare -A IZIN=()
 for pub in "$KAYNAK"/yayin-anahtarlari/*.pub; do
   [ -f "$pub" ] || continue
   site="$(basename "$pub" .pub)"
-  if [ "$site" = "anket-yonetim" ]; then komut="/usr/local/bin/anket-yonetim"
-  else grep -qE "^\s*$site\s*\|" /etc/hantan/siteler.conf || continue; komut="/usr/local/bin/hantan-al $site"; fi
+  if [ "$site" = "anket-yonetim" ]; then
+    while read -r k; do case "$k" in ssh-ed25519\ *) echo "restrict,command=\"/usr/local/bin/anket-yonetim\" $k" >> /home/deploy/.ssh/authorized_keys ;; esac; done < "$pub"
+    continue
+  fi
+  grep -qE "^\s*$site\s*\|" /etc/hantan/siteler.conf || continue
   while read -r k; do
-    case "$k" in ssh-ed25519\ *) echo "restrict,command=\"$komut\" $k" >> /home/deploy/.ssh/authorized_keys ;; esac
+    case "$k" in ssh-ed25519\ *) kk="$(echo "$k" | awk '{print $1" "$2}')"; IZIN["$kk"]="${IZIN["$kk"]:+${IZIN["$kk"]},}$site" ;; esac
   done < "$pub"
 done
+for kk in "${!IZIN[@]}"; do
+  echo "restrict,command=\"/usr/local/bin/hantan-kapi ${IZIN[$kk]}\" $kk" >> /home/deploy/.ssh/authorized_keys
+done
+cat > /usr/local/bin/hantan-kapi <<'C'
+#!/bin/bash
+# İzinli siteler: $1 (virgüllü). İstenen: SSH_ORIGINAL_COMMAND = "hantan-al <site>"
+set -euo pipefail
+read -r komut site fazla <<< "${SSH_ORIGINAL_COMMAND:-}"
+[ "$komut" = "hantan-al" ] && [ -z "${fazla:-}" ] && [[ "$site" =~ ^[a-z0-9-]+$ ]] || { echo "gecersiz istek" >&2; exit 2; }
+case ",$1," in *",$site,"*) exec /usr/local/bin/hantan-al "$site" ;; *) echo "bu anahtar $site icin yetkili degil" >&2; exit 3 ;; esac
+C
+chmod 755 /usr/local/bin/hantan-kapi
 chown deploy:deploy /home/deploy/.ssh/authorized_keys; chmod 600 /home/deploy/.ssh/authorized_keys
 
 # ÖğrenciKart anket servisi (Cloudflare anket worker'ının Türkiye karşılığı). Veri yalnız bu sunucuda.
