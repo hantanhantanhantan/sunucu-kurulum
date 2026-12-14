@@ -144,9 +144,9 @@ cat > /usr/local/bin/hantan <<'C'
 K="$(cat /etc/hantan/kaynak 2>/dev/null || echo /opt/k)"
 case "${1:-durum}" in
   durum)    systemctl is-active caddy hantan-guncelle.timer; journalctl -u hantan-guncelle -n 25 --no-pager ;;
-  calistir) systemctl start hantan-guncelle.service; journalctl -u hantan-guncelle -n 15 --no-pager ;;
+  calistir|calıstır|baslat) systemctl start hantan-guncelle.service; journalctl -u hantan-guncelle -n 15 --no-pager ;;
   guncelle) git -C "$K" pull --ff-only && bash "$K/kur.sh" ;;
-  *)        echo "kullanim: sudo hantan durum | calistir | guncelle" ;;
+  *)        echo "kullanim: sudo hantan durum | baslat | guncelle" ;;
 esac
 C
 chmod 755 /usr/local/bin/hantan
