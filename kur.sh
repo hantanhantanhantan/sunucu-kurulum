@@ -218,6 +218,9 @@ cat > /usr/local/bin/anket-yonetim <<'C'
 head -c 2097152 | curl -s --max-time 60 -X POST -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:8602/yonetim
 C
 chmod 755 /usr/local/bin/anket-yonetim
+
+# siteler.conf alan adı değişikliklerini yayındaki sürümlere uygula (dosya yayınlamadan)
+sudo -u deploy HANTAN_CADDY_RELOAD=1 /usr/bin/node /opt/hantan/guncelle.mjs --esitle || echo "UYARI: alan adı eşitlemesi hata verdi (sudo hantan durum)"
 echo "$KAYNAK" > /etc/hantan/kaynak
 
 # Konsolda özel işaret yazmak zor olduğu için yalnız harfli yardımcı komut: sudo hantan durum|calistir|guncelle

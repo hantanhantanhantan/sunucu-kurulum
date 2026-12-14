@@ -191,7 +191,23 @@ export function publishLocal(site, dir) {
   return id;
 }
 
-if (import.meta.url === 'file://' + process.argv[1] && process.argv[2] === '--yerel') {
+if (import.meta.url === 'file://' + process.argv[1] && process.argv[2] === '--esitle') {
+  // siteler.conf'taki alan adı değişikliklerini, yayındaki sürüme dokunmadan Caddy'ye uygular (kur.sh çağırır).
+  let failed = 0;
+  for (const site of readSites(CONF)) {
+    const current = path.join(ROOT, site.name, 'current');
+    if (!fs.existsSync(current)) continue;
+    const conf = path.join(CADDY_DIR, site.name + '.caddy');
+    const want = siteBlock(site, current);
+    if (fs.existsSync(conf) && fs.readFileSync(conf, 'utf8') === want) continue;
+    if (!fs.existsSync(path.join(current, '.caddy-ozel'))) fs.writeFileSync(path.join(fs.realpathSync(current), '.caddy-ozel'), '# yok\n');
+    const prev = fs.existsSync(conf) ? fs.readFileSync(conf, 'utf8') : null;
+    fs.writeFileSync(conf, want);
+    try { run('caddy', ['adapt', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile']); if (RELOAD) run('sudo', ['-n', '/usr/bin/systemctl', 'reload', 'caddy']); log(site.name + ': alan adları: ' + site.domains.join(', ')); }
+    catch (e) { failed++; if (prev !== null) fs.writeFileSync(conf, prev); log(site.name + ': HATA alan adı eşitleme ' + String(e.stderr || e.message).slice(0, 300)); }
+  }
+  process.exit(failed ? 1 : 0);
+} else if (import.meta.url === 'file://' + process.argv[1] && process.argv[2] === '--yerel') {
   const site = readSites(CONF).find((x) => x.name === process.argv[3]);
   if (!site) { log('bilinmeyen site: ' + process.argv[3]); process.exit(2); }
   try { const id = publishLocal(site, process.argv[4]); log(site.name + ': yerelden yüklenen sürüm yayında ' + id); console.log('YAYINDA https://' + site.domains[0]); process.exit(0); }
