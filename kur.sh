@@ -278,6 +278,18 @@ while IFS='|' read -r ad _; do
 done < <(grep -vE '^\s*(#|$)' /etc/hantan/siteler.conf)
 
 # siteler.conf alan adı değişikliklerini yayındaki sürümlere uygula (dosya yayınlamadan)
+# Henüz hiç yüklenmemiş site (ör. Instagram görsel adresi): boş bir başlangıç sayfası yayınla ki
+# alan adı Caddy'de tanımlansın ve HTTPS sertifikası şimdiden alınsın (ilk gerçek yüklemede değişir).
+grep -vE '^\s*(#|$)' "$KAYNAK/siteler.conf" | while IFS='|' read -r ad _; do
+  ad="$(echo "$ad" | xargs)"; [ -n "$ad" ] || continue
+  if [ ! -e "/srv/siteler/$ad/current" ]; then
+    sudo -u deploy mkdir -p "/srv/siteler/$ad/surumler"
+    bos="$(sudo -u deploy mktemp -d "/srv/siteler/$ad/surumler/.baslangic-XXXXXX")"
+    printf '<!doctype html><meta charset="utf-8"><meta name="robots" content="noindex"><title>%s</title><body></body>\n' "$ad" | sudo -u deploy tee "$bos/index.html" >/dev/null
+    sudo -u deploy HANTAN_CADDY_RELOAD=1 /usr/bin/node /opt/hantan/guncelle.mjs --yerel "$ad" "$bos" || echo "UYARI: $ad başlangıç sayfası yayınlanamadı"
+    rm -rf "$bos"
+  fi
+done
 sudo -u deploy HANTAN_CADDY_RELOAD=1 /usr/bin/node /opt/hantan/guncelle.mjs --esitle || echo "UYARI: alan adı eşitlemesi hata verdi (sudo hantan durum)"
 echo "$KAYNAK" > /etc/hantan/kaynak
 
