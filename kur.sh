@@ -155,6 +155,8 @@ kok="/srv/siteler/$site/surumler"; mkdir -p "$kok"
 is=$(mktemp -d "$kok/.yukleme-XXXXXX"); trap 'rm -rf "$is"' EXIT
 head -c 314572800 | tar -xzf - -C "$is" --no-same-owner --no-same-permissions
 find "$is" -type l -delete
+# Eski kopya/yedek dosyaları yayına girmez (Merkez de göndermez; burası ikinci kilit)
+find "$is" -type f \( -name '*.bak*' -o -name '*oncesi*' -o -name '*.orig' -o -name '*.old' -o -name '*.zip' -o -name '*.tar' -o -name '*.tar.gz' -o -name '*.tgz' -o -name '*.rar' -o -name '*.7z' \) -delete
 # Haber sitesi: Pages Functions kodu functions/ olarak gelir → sunucu servisi _functions/ okur (Caddy ikisini de 404 yapar)
 if [ "$site" = "ogrencikart-web" ]; then
   if [ -d "$is/functions" ] && [ ! -e "$is/_functions" ]; then mv "$is/functions" "$is/_functions"; fi
