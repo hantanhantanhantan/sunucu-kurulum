@@ -155,6 +155,11 @@ kok="/srv/siteler/$site/surumler"; mkdir -p "$kok"
 is=$(mktemp -d "$kok/.yukleme-XXXXXX"); trap 'rm -rf "$is"' EXIT
 head -c 314572800 | tar -xzf - -C "$is" --no-same-owner --no-same-permissions
 find "$is" -type l -delete
+# Haber sitesi: Pages Functions kodu functions/ olarak gelir → sunucu servisi _functions/ okur (Caddy ikisini de 404 yapar)
+if [ "$site" = "ogrencikart-web" ]; then
+  if [ -d "$is/functions" ] && [ ! -e "$is/_functions" ]; then mv "$is/functions" "$is/_functions"; fi
+  rm -rf "$is/dist" "$is/tools" "$is/docs"
+fi
 chmod -R u+rwX,go+rX,go-w "$is"
 set +e
 HANTAN_CADDY_RELOAD=1 /usr/bin/node /opt/hantan/guncelle.mjs --yerel "$site" "$is" 2>&1 | tee >(logger -t hantan-al)
