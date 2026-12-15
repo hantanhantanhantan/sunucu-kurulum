@@ -14,7 +14,12 @@ export DEBIAN_FRONTEND=noninteractive
 adim "1/9 Sistem güncelleniyor"
 apt-get update -q
 apt-get -y -q -o Dpkg::Options::=--force-confold upgrade
-apt-get install -y -q ca-certificates curl git ufw fail2ban unattended-upgrades debian-keyring debian-archive-keyring apt-transport-https gnupg nodejs
+apt-get install -y -q ca-certificates curl git ufw fail2ban unattended-upgrades debian-keyring debian-archive-keyring apt-transport-https gnupg
+# Node 22 LTS (haber servisi node:sqlite kullanır). Ubuntu'nun kendi paketi 18'dir.
+if ! node -e 'process.exit(Number(process.versions.node.split(".")[0])>=22?0:1)' 2>/dev/null; then
+  curl -fsSL https://deb.nodesource.com/setup_22.x -o /tmp/nodesource_setup.sh && bash /tmp/nodesource_setup.sh >/dev/null && rm -f /tmp/nodesource_setup.sh
+fi
+apt-get install -y -q nodejs
 timedatectl set-timezone Europe/Istanbul || true
 
 adim "2/9 Otomatik güvenlik güncellemeleri"
@@ -91,6 +96,7 @@ install -m 755 "$KAYNAK/guncelle.mjs" /opt/hantan/guncelle.mjs
 # deploy kullanıcısı yalnız Caddy'yi doğrulayıp yeniden yükleyebilir; başka root yetkisi yok
 cat > /etc/sudoers.d/hantan-deploy <<'C'
 deploy ALL=(root) NOPASSWD: /usr/bin/systemctl reload caddy
+deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart hantan-haber
 C
 chmod 440 /etc/sudoers.d/hantan-deploy && visudo -cf /etc/sudoers.d/hantan-deploy >/dev/null
 # GitHub'ın gerçek sunucu imzası (sahte sunucuya bağlanmayı engeller)
@@ -153,6 +159,8 @@ chmod -R u+rwX,go+rX,go-w "$is"
 set +e
 HANTAN_CADDY_RELOAD=1 /usr/bin/node /opt/hantan/guncelle.mjs --yerel "$site" "$is" 2>&1 | tee >(logger -t hantan-al)
 rc=${PIPESTATUS[0]}
+# Haber sitesi yayınlandıysa sunucu kodu (_functions) yenilensin
+if [ "$rc" -eq 0 ] && [ "$site" = "ogrencikart-web" ]; then sudo -n /usr/bin/systemctl restart hantan-haber || true; fi
 exit "$rc"
 C
 chmod 755 /usr/local/bin/hantan-al
@@ -164,6 +172,10 @@ declare -A IZIN=()
 for pub in "$KAYNAK"/yayin-anahtarlari/*.pub; do
   [ -f "$pub" ] || continue
   site="$(basename "$pub" .pub)"
+  if [ "$site" = "haber-yonetim" ]; then
+    while read -r k; do case "$k" in ssh-ed25519\ *) kk="$(echo "$k" | awk '{print $1" "$2}')"; IZIN["$kk"]="${IZIN["$kk"]:+${IZIN["$kk"]},}haber-yonetim" ;; esac; done < "$pub"
+    continue
+  fi
   if [ "$site" = "anket-yonetim" ]; then
     while read -r k; do case "$k" in ssh-ed25519\ *) echo "restrict,command=\"/usr/local/bin/anket-yonetim\" $k" >> /home/deploy/.ssh/authorized_keys ;; esac; done < "$pub"
     continue
@@ -181,6 +193,9 @@ cat > /usr/local/bin/hantan-kapi <<'C'
 # İzinli siteler: $1 (virgüllü). İstenen: SSH_ORIGINAL_COMMAND = "hantan-al <site>"
 set -euo pipefail
 read -r komut site fazla <<< "${SSH_ORIGINAL_COMMAND:-}"
+if [ "$komut" = "haber-yonetim" ] && [ -z "${site:-}" ]; then
+  case ",$1," in *",haber-yonetim,"*) exec /usr/local/bin/haber-yonetim ;; *) echo "bu anahtar haber yonetimi icin yetkili degil" >&2; exit 3 ;; esac
+fi
 [ "$komut" = "hantan-al" ] && [ -z "${fazla:-}" ] && [[ "$site" =~ ^[a-z0-9-]+$ ]] || { echo "gecersiz istek" >&2; exit 2; }
 case ",$1," in *",$site,"*) exec /usr/local/bin/hantan-al "$site" ;; *) echo "bu anahtar $site icin yetkili degil" >&2; exit 3 ;; esac
 C
@@ -218,6 +233,44 @@ cat > /usr/local/bin/anket-yonetim <<'C'
 head -c 2097152 | curl -s --max-time 60 -X POST -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:8602/yonetim
 C
 chmod 755 /usr/local/bin/anket-yonetim
+
+# Öğrenci Haber servisi (web.ogrencikart.net): sitenin kendi functions/ kodu + SQLite + disk. Veri yalnız bu sunucuda.
+id haber >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin haber
+install -d -m 700 -o haber -g haber /var/lib/hantan-haber
+install -d -m 755 /opt/hantan/haber /opt/hantan/haber/migrations
+install -m 644 "$KAYNAK/haber/haber-servis.mjs" "$KAYNAK/haber/haber-yonetim.mjs" "$KAYNAK/haber/ilk-haberler.json" /opt/hantan/haber/
+install -m 644 "$KAYNAK"/haber/migrations/*.sql /opt/hantan/haber/migrations/
+cat > /etc/systemd/system/hantan-haber.service <<'C'
+[Unit]
+Description=Ogrenci Haber servisi (yalniz 127.0.0.1)
+After=network.target
+ConditionPathExists=/srv/siteler/ogrencikart-web/current/_functions
+[Service]
+User=haber
+Group=haber
+ExecStart=/usr/bin/node --no-warnings /opt/hantan/haber/haber-servis.mjs --kok=/srv/siteler/ogrencikart-web/current
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/hantan-haber
+[Install]
+WantedBy=multi-user.target
+C
+systemctl daemon-reload
+systemctl enable hantan-haber.service >/dev/null 2>&1
+systemctl restart hantan-haber.service || true
+printf '#!/bin/bash\nexec /usr/bin/node /opt/hantan/haber/haber-yonetim.mjs\n' > /usr/local/bin/haber-yonetim
+chmod 755 /usr/local/bin/haber-yonetim
+
+# Siteye özel sunucu kuralları (depoda ozel/<site>.caddy); olmayan siteler için boş dosya
+install -d -m 755 /etc/hantan/ozel
+while IFS='|' read -r ad _; do
+  ad="$(echo "$ad" | xargs)"; [[ "$ad" =~ ^[a-z0-9-]+$ ]] || continue
+  if [ -f "$KAYNAK/ozel/$ad.caddy" ]; then install -m 644 "$KAYNAK/ozel/$ad.caddy" "/etc/hantan/ozel/$ad.caddy"; else [ -f "/etc/hantan/ozel/$ad.caddy" ] || echo "# yok" > "/etc/hantan/ozel/$ad.caddy"; fi
+done < <(grep -vE '^\s*(#|$)' /etc/hantan/siteler.conf)
 
 # siteler.conf alan adı değişikliklerini yayındaki sürümlere uygula (dosya yayınlamadan)
 sudo -u deploy HANTAN_CADDY_RELOAD=1 /usr/bin/node /opt/hantan/guncelle.mjs --esitle || echo "UYARI: alan adı eşitlemesi hata verdi (sudo hantan durum)"

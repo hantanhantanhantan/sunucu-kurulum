@@ -1,0 +1,11 @@
+# web.ogrencikart.net (Öğrenci Haber): yalnız okuma/sayaç uçları ve haber sayfası Node servisine gider.
+# Yönetim uçları (haber yayınlama/silme, site ayarları, video yükleme) BURADA YOK: Merkez kilitli SSH anahtarıyla gelir.
+@haber path /api/news /api/site-config /api/site-media /api/page-view /api/destek-hatlari /ogrenci-haber /ogrenci-haber/ /ogrenci-haber.html
+reverse_proxy @haber 127.0.0.1:8611
+@apidiger {
+	path /api/*
+	not path /api/news /api/site-config /api/site-media /api/page-view /api/destek-hatlari
+}
+respond @apidiger 404
+@webproje path_regexp webproje (?i)(^/+(wrangler\.|package(-lock)?\.json|readme\.md|migrations|tools|functions|node_modules|dist|docs)(/|$)|\.(cmd|bat|ps1|sql|toml|md|map|log|sqlite|env)$)
+respond @webproje 404
