@@ -21,8 +21,8 @@ const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8'
 export function readSites(file) {
   return fs.readFileSync(file, 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')).map((l) => {
     const [name, repo, build, out, domains] = l.split('|').map((x) => x.trim());
-    if (!/^[a-z0-9-]+$/.test(name) || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error('geçersiz satır: ' + l);
-    return { name, repo, build: build === '-' ? '' : build, out: out === '.' ? '' : out, domains: domains.split(',').map((d) => d.trim()).filter(Boolean) };
+    if (!/^[a-z0-9-]+$/.test(name) || !(repo === '-' || /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))) throw new Error('geçersiz satır: ' + l);
+    return { name, repo: repo === '-' ? '' : repo, build: build === '-' ? '' : build, out: out === '.' ? '' : out, domains: domains.split(',').map((d) => d.trim()).filter(Boolean) };
   });
 }
 
@@ -216,6 +216,7 @@ if (import.meta.url === 'file://' + process.argv[1] && process.argv[2] === '--es
 } else if (import.meta.url === 'file://' + process.argv[1]) {
   let failed = 0;
   for (const site of readSites(CONF)) {
+    if (!site.repo) continue; // GitHub'ı olmayan site (yalnız Merkez'den yüklenir)
     try { const r = updateSite(site); if (r.changed) log(site.name + ': yeni sürüm yayında ' + r.commit); }
     catch (e) { failed++; log(site.name + ': HATA ' + String(e.message).slice(0, 500)); }
   }
