@@ -205,7 +205,7 @@ if (import.meta.url === 'file://' + process.argv[1] && process.argv[2] === '--es
     const prev = fs.existsSync(conf) ? fs.readFileSync(conf, 'utf8') : null;
     fs.writeFileSync(conf, want);
     try { run('caddy', ['adapt', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile']); if (RELOAD) run('sudo', ['-n', '/usr/bin/systemctl', 'reload', 'caddy']); log(site.name + ': alan adları: ' + site.domains.join(', ')); }
-    catch (e) { failed++; if (prev !== null) fs.writeFileSync(conf, prev); log(site.name + ': HATA alan adı eşitleme ' + String(e.stderr || e.message).slice(0, 300)); }
+    catch (e) { failed++; if (prev !== null) fs.writeFileSync(conf, prev); else fs.rmSync(conf, { force: true }); log(site.name + ': HATA alan adı eşitleme ' + String(e.stderr || e.message).slice(0, 300)); }
   }
   process.exit(failed ? 1 : 0);
 } else if (import.meta.url === 'file://' + process.argv[1] && process.argv[2] === '--yerel') {

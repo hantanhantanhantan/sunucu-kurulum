@@ -285,11 +285,17 @@ grep -vE '^\s*(#|$)' "$KAYNAK/siteler.conf" | while IFS='|' read -r ad _; do
   if [ ! -e "/srv/siteler/$ad/current" ]; then
     sudo -u deploy mkdir -p "/srv/siteler/$ad/surumler"
     bos="$(sudo -u deploy mktemp -d "/srv/siteler/$ad/surumler/.baslangic-XXXXXX")"
+    chmod 755 "$bos"
     printf '<!doctype html><meta charset="utf-8"><meta name="robots" content="noindex"><title>%s</title><body></body>\n' "$ad" | sudo -u deploy tee "$bos/index.html" >/dev/null
+    chmod 644 "$bos/index.html"
     sudo -u deploy HANTAN_CADDY_RELOAD=1 /usr/bin/node /opt/hantan/guncelle.mjs --yerel "$ad" "$bos" || echo "UYARI: $ad başlangıç sayfası yayınlanamadı"
     rm -rf "$bos"
   fi
 done
+# Caddy (ayrı kullanıcı) yayın klasörlerini okuyabilmeli: site/sürüm klasörleri herkese okunur, yazılamaz
+chmod go+rx /srv/siteler 2>/dev/null || true
+for d in /srv/siteler/*/ /srv/siteler/*/surumler/; do [ -d "$d" ] && chmod go+rx,go-w "$d"; done || true
+for d in /srv/siteler/*/surumler/*/; do [ -d "$d" ] && chmod -R go+rX,go-w "$d"; done || true
 sudo -u deploy HANTAN_CADDY_RELOAD=1 /usr/bin/node /opt/hantan/guncelle.mjs --esitle || echo "UYARI: alan adı eşitlemesi hata verdi (sudo hantan durum)"
 echo "$KAYNAK" > /etc/hantan/kaynak
 
